@@ -1,22 +1,35 @@
 name: Run
+
 on:
   workflow_dispatch:
   schedule:
     - cron: "0 9 * * 1-5"
       timezone: "Asia/Shanghai"
+
+# 创建 Release 需要写权限,显式声明,避免依赖仓库的默认 Workflow 权限设置
+permissions:
+  contents: write
+
+# 手动触发容易和定时任务撞上,同一时间只允许一个运行
+concurrency:
+  group: run
+  cancel-in-progress: false
+
 jobs:
   run:
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     name: Run
+    timeout-minutes: 120
 
     steps:
       - name: Checkout
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
 
       - name: Setup Python 3.11
-        uses: actions/setup-python@v2
+        uses: actions/setup-python@v7
         with:
-          python-version: 3.11
+          python-version: "3.11"
+          cache: pip
 
       - name: Install Dependencies
         run: |
@@ -27,11 +40,13 @@ jobs:
         run: python fetcher.py
 
       - name: Get JSON Results
+        if: ${{ hashFiles('data.json') != '' }}
         run: echo "DATA_JSON=$(jq -c . < data.json)" >> $GITHUB_ENV
 
       - name: Create Release
+        if: ${{ hashFiles('data.json') != '' }}
         id: create_release
-        uses: softprops/action-gh-release@v2
+        uses: softprops/action-gh-release@v3
         with:
           files: |
             ${{ fromJson(env.DATA_JSON).date }}.zip

@@ -3,6 +3,7 @@ import time
 import ast
 from pathlib import Path
 from datetime import datetime
+from zoneinfo import ZoneInfo
 import urllib.request
 import shutil
 import xml
@@ -16,15 +17,26 @@ from tqdm import tqdm
 from utils.schema import InfoSchema, ComponentSchema
 from utils.mapping import Mapping
 
+CN_TZ = ZoneInfo("Asia/Shanghai")
+
+
+def now_cn() -> datetime:
+    """CI runner 走 UTC,交易日判定与抓取日期都需要按北京时间来算。"""
+    return datetime.now(CN_TZ)
+
 
 class ETFPCFFetcher(object):
     time_gap: float = 0.5
     sse_tag: str = "SH"
     szse_tag: str = "SZ"
+    user_agent: str = (
+        "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 "
+        "(KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36"
+    )
 
     def __init__(self, trade_date: str | None = None):
         self.trade_date: str = pl.DataFrame(ak.tool_trade_date_hist_sina()).filter(
-            pl.col("trade_date") <= datetime.now().date()
+            pl.col("trade_date") <= now_cn().date()
         )["trade_date"][-1].strftime("%Y%m%d") if trade_date is None else trade_date
         self.file_path: Path = Path("temp") / self.trade_date
         if not self.file_path.exists():
@@ -77,30 +89,49 @@ class ETFPCFFetcher(object):
 
     @staticmethod
     def urlretrieve_with_retry(url: str, filename: str | Path | None = None,
-                               retries: int = 3, delay: int = 3) -> None:
+                               retries: int = 5, delay: int = 3,
+                               headers: dict[str, str] | None = None) -> None:
+        # 4xx 是上游明确拒绝,重试没有意义;网络抖动才值得退避重试
+        fatal_codes = {400, 401, 403, 404, 405, 410}
+        last_error: Exception | None = None
         for attempt in range(retries):
             try:
-                urllib.request.urlretrieve(url=url, filename=filename)
+                request = urllib.request.Request(url, headers=headers or {})
+                with urllib.request.urlopen(request, timeout=60) as response, \
+                        open(filename, "wb") as out_file:
+                    shutil.copyfileobj(response, out_file)
                 return
+            except urllib.error.HTTPError as e:
+                if e.code in fatal_codes:
+                    raise
+                last_error = e
             except Exception as e:
-                print(f"URL Retrieve ({url}) Attempt {attempt + 1} failed: {e}. Retrying in {delay} seconds...")
-                if attempt < retries - 1:
-                    time.sleep(delay)
-                else:
-                    raise e
-        return
+                last_error = e
+            wait = delay * (2 ** attempt)
+            print(f"URL Retrieve ({url}) Attempt {attempt + 1}/{retries} failed: {last_error}. "
+                  f"Retrying in {wait} seconds...")
+            if attempt < retries - 1:
+                time.sleep(wait)
+        raise last_error
+
+    @classmethod
+    def request_headers(cls, location: str) -> dict[str, str]:
+        referer = "https://www.sse.com.cn/" if location == cls.sse_tag else "https://www.szse.cn/"
+        return {"User-Agent": cls.user_agent, "Referer": referer}
 
     def get_pcf_files(self, symbol_list: list[str], *, location: str) -> None:
         location_path = self.file_path / location
         if not location_path.exists():
             location_path.mkdir(exist_ok=True, parents=True)
+        headers = self.request_headers(location)
         for symbol in tqdm(symbol_list):
             start_time = datetime.now()
             if location == self.sse_tag:
-                self.urlretrieve_with_retry(self.get_sse_pcf_url(symbol.split(".")[0]), location_path / f"{symbol}.xml")
+                self.urlretrieve_with_retry(self.get_sse_pcf_url(symbol.split(".")[0]),
+                                            location_path / f"{symbol}.xml", headers=headers)
             elif location == self.szse_tag:
                 self.urlretrieve_with_retry(self.get_szse_pcf_url(symbol.split(".")[0], self.trade_date),
-                                            location_path / f"{symbol}.xml")
+                                            location_path / f"{symbol}.xml", headers=headers)
             end_time = datetime.now()
             run_seconds = (end_time - start_time).total_seconds()
             if run_seconds < self.time_gap:
@@ -246,12 +277,13 @@ class ETFPCFFetcher(object):
 
 def run_fetcher(trade_date: str | None = None) -> None:
     epf = ETFPCFFetcher(trade_date)
-    today_date = datetime.now().strftime("%Y%m%d")
+    today_date = now_cn().strftime("%Y%m%d")
     if trade_date is None:
         if epf.trade_date == today_date:
             epf.run_today()
         else:
-            raise AttributeError(f"{today_date} Not Trading Day!")
+            # 周末与法定节假日也会被定时任务拉起,这里正常退出,由工作流跳过后续发布步骤
+            print(f"{today_date} 非交易日,跳过本次抓取。")
     else:
         # When trade_date is specified, default to testing aggregate data. (Error will occur if there's no raw PCF file!)
         epf.aggregate_data()

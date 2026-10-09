@@ -1,6 +1,6 @@
 ### China ETF PCF Fetcher
 
-[![Run](https://github.com/y1han/china_etf_pcf/actions/workflows/run.yml/badge.svg)](https://github.com/y1han/china_etf_pcf/actions/workflows/run.yml)
+[![Run](https://github.com/001eander/SHSZ-ETF-PCF/actions/workflows/run.yml/badge.svg)](https://github.com/001eander/SHSZ-ETF-PCF/actions/workflows/run.yml)
 
 Daily PCF Fetcher on China ETFs listed in Shanghai and Shenzhen
 
