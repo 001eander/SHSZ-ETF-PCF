@@ -35,7 +35,7 @@ class ETFPCFFetcher(object):
     )
 
     def __init__(self, trade_date: str | None = None):
-        self.trade_date: str = pl.DataFrame(ak.tool_trade_date_hist_sina()).filter(
+        self.trade_date: str = pl.DataFrame(ak.calendar_trade_date_hist_sina()).filter(
             pl.col("trade_date") <= now_cn().date()
         )["trade_date"][-1].strftime("%Y%m%d") if trade_date is None else trade_date
         self.file_path: Path = Path("temp") / self.trade_date
